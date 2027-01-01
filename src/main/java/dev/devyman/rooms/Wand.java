@@ -52,7 +52,8 @@ public final class Wand implements Listener {
     }
 
     private boolean isWand(ItemStack item) {
-        return item != null && item.hasItemMeta()
+        // The type check is cheap; reading item meta copies it.
+        return item != null && item.getType() == Material.GOLDEN_AXE && item.hasItemMeta()
                 && item.getItemMeta().getPersistentDataContainer().has(key, PersistentDataType.BYTE);
     }
 

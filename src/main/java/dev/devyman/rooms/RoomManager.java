@@ -36,9 +36,17 @@ import java.util.Map;
 import java.util.UUID;
 
 public final class RoomManager {
+    private static final Component TOO_MANY =
+            Component.text("too many people", NamedTextColor.RED, TextDecoration.BOLD);
+
     private final RoomsPlugin plugin;
     private final File file;
     private final Map<String, Room> rooms = new LinkedHashMap<>();
+    /** Rooms touching each chunk, so lookups don't scan every room. */
+    private final Map<String, Map<Long, List<Room>>> byChunk = new HashMap<>();
+    private final Map<UUID, Room> fights = new HashMap<>();
+    /** Last seen position of each player riding something. */
+    private final Map<UUID, Location> riders = new HashMap<>();
     /** Where each player last stood outside every room. */
     private final Map<UUID, Location> lastOutside = new HashMap<>();
     /** Players this plugin is teleporting right now. */
@@ -58,25 +66,50 @@ public final class RoomManager {
     }
 
     public Room at(Location location) {
-        for (Room room : rooms.values()) {
-            if (room.contains(location)) {
-                return room;
+        World world = location.getWorld();
+        return world == null ? null
+                : find(world.getName(), location.getBlockX(), location.getBlockY(), location.getBlockZ());
+    }
+
+    private Room find(String world, int x, int y, int z) {
+        Map<Long, List<Room>> chunks = byChunk.get(world);
+        if (chunks == null) {
+            return null;
+        }
+        List<Room> nearby = chunks.get(chunkKey(x >> 4, z >> 4));
+        if (nearby != null) {
+            for (Room room : nearby) {
+                if (room.contains(x, y, z)) {
+                    return room;
+                }
             }
         }
         return null;
     }
 
+    private static long chunkKey(int x, int z) {
+        return (long) x << 32 | z & 0xFFFFFFFFL;
+    }
+
+    private void reindex() {
+        byChunk.clear();
+        for (Room room : rooms.values()) {
+            Map<Long, List<Room>> chunks = byChunk.computeIfAbsent(room.world, w -> new HashMap<>());
+            for (int x = room.minX >> 4; x <= room.maxX >> 4; x++) {
+                for (int z = room.minZ >> 4; z <= room.maxZ >> 4; z++) {
+                    chunks.computeIfAbsent(chunkKey(x, z), k -> new ArrayList<>()).add(room);
+                }
+            }
+        }
+    }
+
+    /** Avoids creating a Location for every block event. */
     public Room at(Block block) {
-        return at(block.getLocation());
+        return find(block.getWorld().getName(), block.getX(), block.getY(), block.getZ());
     }
 
     public Room fightOf(UUID id) {
-        for (Room room : rooms.values()) {
-            if (room.isFighter(id)) {
-                return room;
-            }
-        }
-        return null;
+        return fights.get(id);
     }
 
     public boolean isMoving(UUID id) {
@@ -85,17 +118,20 @@ public final class RoomManager {
 
     public void add(Room room) {
         rooms.put(room.name, room);
+        reindex();
         save();
     }
 
     public void remove(Room room) {
         stop(room);
         rooms.remove(room.name);
+        reindex();
         save();
     }
 
     public void load() {
         rooms.clear();
+        byChunk.clear();
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
         ConfigurationSection section = yaml.getConfigurationSection("rooms");
         if (section == null) {
@@ -116,6 +152,7 @@ public final class RoomManager {
             rooms.put(name, new Room(name, r.getString("world", "world"), preset,
                     min.get(0), min.get(1), min.get(2), max.get(0), max.get(1), max.get(2)));
         }
+        reindex();
     }
 
     public void save() {
@@ -143,8 +180,7 @@ public final class RoomManager {
         if (here == null) {
             lastOutside.put(id, to.clone());
         }
-        boolean playing = !player.isDead()
-                && (player.getGameMode() == GameMode.SURVIVAL || player.getGameMode() == GameMode.ADVENTURE);
+        boolean playing = canPlay(player);
         for (Room room : rooms.values()) {
             if (room.isLocked()) {
                 continue;
@@ -161,6 +197,9 @@ public final class RoomManager {
                     announceWaiting(room);
                 }
                 if (room.waiting.size() >= room.preset.players()) {
+                    room.waiting.removeIf(other -> !other.equals(id) && !stillWaiting(room, other));
+                }
+                if (room.waiting.size() >= room.preset.players()) {
                     List<UUID> players = new ArrayList<>(room.waiting);
                     start(room, players.subList(0, 1), players.subList(1, 2));
                 }
@@ -168,6 +207,16 @@ public final class RoomManager {
                 room.waiting.remove(id);
             }
         }
+    }
+
+    private static boolean canPlay(Player player) {
+        return !player.isDead()
+                && (player.getGameMode() == GameMode.SURVIVAL || player.getGameMode() == GameMode.ADVENTURE);
+    }
+
+    private static boolean stillWaiting(Room room, UUID id) {
+        Player player = Bukkit.getPlayer(id);
+        return player != null && canPlay(player) && room.isFullyInside(player.getLocation());
     }
 
     /** Move a player to the last place they stood outside a room. */
@@ -191,6 +240,7 @@ public final class RoomManager {
 
     public void forget(UUID id) {
         lastOutside.remove(id);
+        riders.remove(id);
         for (Room room : rooms.values()) {
             room.waiting.remove(id);
             room.mustExit.remove(id);
@@ -208,43 +258,75 @@ public final class RoomManager {
         }
     }
 
-    // ---- 2v2 team pads ----
+    // ---- every tick ----
 
-    /** Runs every tick: starts a 2v2 once exactly two stand on red and two on blue. */
+    private static final class Pads {
+        final List<Player> inside = new ArrayList<>();
+        final List<UUID> red = new ArrayList<>(), blue = new ArrayList<>();
+    }
+
+    /** Checks riders, and starts a 2v2 once exactly two stand on red and two on blue. */
     public void tick() {
-        for (Room room : rooms.values()) {
-            if (room.isLocked() || room.preset.teamSize != 2) {
+        if (rooms.isEmpty()) {
+            return;
+        }
+        Map<Room, Pads> open = new LinkedHashMap<>();
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (player.isInsideVehicle()) {
+                checkRider(player);
+            } else if (!riders.isEmpty()) {
+                riders.remove(player.getUniqueId());
+            }
+            Location at = player.getLocation();
+            Room room = at(at);
+            if (room == null || room.isLocked() || room.preset.teamSize != 2 || !canPlay(player)
+                    || !room.isFullyInside(at) || room.mustExit.contains(player.getUniqueId())) {
                 continue;
             }
-            World world = Bukkit.getWorld(room.world);
-            if (world == null) {
-                continue;
-            }
-            List<Player> inside = new ArrayList<>();
-            List<UUID> red = new ArrayList<>();
-            List<UUID> blue = new ArrayList<>();
-            for (Player player : world.getPlayers()) {
-                UUID id = player.getUniqueId();
-                if (player.isDead() || player.getGameMode() != GameMode.SURVIVAL
-                        && player.getGameMode() != GameMode.ADVENTURE
-                        || !room.isFullyInside(player.getLocation()) || room.mustExit.contains(id)) {
-                    continue;
-                }
-                inside.add(player);
-                Material pad = padUnder(player);
-                if (pad == Material.RED_CONCRETE) {
-                    red.add(id);
-                } else if (pad == Material.BLUE_CONCRETE) {
-                    blue.add(id);
-                }
-            }
-            if (inside.size() > 4 || red.size() > 2 || blue.size() > 2) {
-                Component warning = Component.text("too many people", NamedTextColor.RED, TextDecoration.BOLD);
-                inside.forEach(player -> player.sendActionBar(warning));
-            } else if (red.size() == 2 && blue.size() == 2) {
-                start(room, red, blue);
+            Pads pads = open.computeIfAbsent(room, r -> new Pads());
+            pads.inside.add(player);
+            Material pad = padUnder(player);
+            if (pad == Material.RED_CONCRETE) {
+                pads.red.add(player.getUniqueId());
+            } else if (pad == Material.BLUE_CONCRETE) {
+                pads.blue.add(player.getUniqueId());
             }
         }
+        open.forEach((room, pads) -> {
+            if (pads.inside.size() > 4 || pads.red.size() > 2 || pads.blue.size() > 2) {
+                pads.inside.forEach(player -> player.sendActionBar(TOO_MANY));
+            } else if (pads.red.size() == 2 && pads.blue.size() == 2) {
+                start(room, pads.red, pads.blue);
+            }
+        });
+    }
+
+    /** Riders do not reliably fire PlayerMoveEvent, so boats and horses are checked here. */
+    private void checkRider(Player player) {
+        UUID id = player.getUniqueId();
+        Location now = player.getLocation();
+        Location before = riders.getOrDefault(id, now);
+        if (crosses(player, before, now)) {
+            teleport(player, before);
+            riders.remove(id);
+        } else {
+            riders.put(id, now);
+            track(player, now);
+        }
+    }
+
+    /** Whether going from one spot to another would break a locked room. */
+    public boolean crosses(Player player, Location from, Location to) {
+        Room own = fightOf(player.getUniqueId());
+        if (player.getGameMode() == GameMode.SPECTATOR) {
+            return own != null;
+        }
+        if (own != null) {
+            return !own.contains(to);
+        }
+        Room target = at(to);
+        // Someone already inside (should not happen) is always allowed to walk out.
+        return target != null && target.isLocked() && !target.contains(from);
     }
 
     /** The block a player is standing on, or just above mid-jump. */
@@ -261,6 +343,8 @@ public final class RoomManager {
     private void start(Room room, List<UUID> first, List<UUID> second) {
         room.teamA.addAll(first);
         room.teamB.addAll(second);
+        room.teamA.forEach(id -> fights.put(id, room));
+        room.teamB.forEach(id -> fights.put(id, room));
         room.waiting.clear();
         room.state = Room.State.COUNTDOWN;
 
@@ -281,22 +365,13 @@ public final class RoomManager {
     }
 
     private void countdown(Room room, int seconds) {
-        if (room.state != Room.State.COUNTDOWN) {
-            return;
-        }
         if (seconds == 0) {
             room.state = Room.State.FIGHTING;
             title(room, Component.text("Fight!", NamedTextColor.RED));
             return;
         }
         title(room, Component.text(seconds, NamedTextColor.YELLOW));
-        int expected = room.teamA.hashCode() * 31 + room.teamB.hashCode();
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            // Ignore the timer if that match already ended.
-            if (expected == room.teamA.hashCode() * 31 + room.teamB.hashCode()) {
-                countdown(room, seconds - 1);
-            }
-        }, 20L);
+        room.countdown = Bukkit.getScheduler().runTaskLater(plugin, () -> countdown(room, seconds - 1), 20L);
     }
 
     /** A fighter died or disconnected. */
@@ -305,6 +380,7 @@ public final class RoomManager {
         if (!wasA && !room.teamB.remove(id)) {
             return;
         }
+        fights.remove(id);
         if (room.teamA.isEmpty() || room.teamB.isEmpty()) {
             List<UUID> winners = new ArrayList<>(room.teamA.isEmpty() ? room.teamB : room.teamA);
             for (Player player : fighters(room)) {
@@ -319,6 +395,12 @@ public final class RoomManager {
     /** End any match, open the room and undo every block change. */
     public void stop(Room room) {
         room.state = Room.State.OPEN;
+        if (room.countdown != null) {
+            room.countdown.cancel();
+            room.countdown = null;
+        }
+        room.teamA.forEach(fights::remove);
+        room.teamB.forEach(fights::remove);
         room.mustExit.addAll(room.teamA);
         room.mustExit.addAll(room.teamB);
         room.teamA.clear();
@@ -361,22 +443,23 @@ public final class RoomManager {
         if (material == null || !material.isBlock()) {
             material = fallback;
         }
-        for (int x = room.minX; x <= room.maxX; x++) {
-            for (int y = room.minY; y <= room.maxY; y++) {
-                for (int z = room.minZ; z <= room.maxZ; z++) {
-                    boolean shell = x == room.minX || x == room.maxX
-                            || z == room.minZ || z == room.maxZ || y == room.maxY;
-                    if (!shell) {
-                        continue;
-                    }
-                    Block block = world.getBlockAt(x, y, z);
-                    // Signs, chests and the like are left alone so their contents survive.
-                    if (block.isPassable() && !(block.getState() instanceof TileState)) {
-                        room.remember(block);
-                        block.setType(material, false);
-                    }
+        for (int y = room.minY; y <= room.maxY; y++) {
+            for (int x = room.minX; x <= room.maxX; x++) {
+                // Below the top layer, only the two ends of an inner row are walls.
+                boolean wholeRow = y == room.maxY || x == room.minX || x == room.maxX;
+                int step = wholeRow ? 1 : room.maxZ - room.minZ;
+                for (int z = room.minZ; z <= room.maxZ; z += step) {
+                    close(room, world.getBlockAt(x, y, z), material);
                 }
             }
+        }
+    }
+
+    private void close(Room room, Block block, Material material) {
+        // Signs, chests and the like are left alone so their contents survive.
+        if (block.getType().isAir() || block.isPassable() && !(block.getState() instanceof TileState)) {
+            room.remember(block);
+            block.setType(material, false);
         }
     }
 

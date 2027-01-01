@@ -1,17 +1,13 @@
 package dev.devyman.rooms;
 
-import io.papermc.paper.event.entity.EntityMoveEvent;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
-import org.bukkit.GameMode;
-import org.bukkit.Location;
 import org.bukkit.entity.AreaEffectCloud;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.entity.TNTPrimed;
 import org.bukkit.entity.Tameable;
-import org.bukkit.entity.Vehicle;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -25,7 +21,6 @@ import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerToggleFlightEvent;
-import org.bukkit.event.vehicle.VehicleMoveEvent;
 
 import java.util.List;
 import java.util.Locale;
@@ -40,24 +35,14 @@ public final class PlayerListener implements Listener {
         this.manager = manager;
     }
 
-    /** Whether going from one spot to another would break a locked room. */
-    private boolean crosses(Player player, Location from, Location to) {
-        if (player.getGameMode() == GameMode.SPECTATOR) {
-            return manager.fightOf(player.getUniqueId()) != null;
-        }
-        Room own = manager.fightOf(player.getUniqueId());
-        if (own != null) {
-            return !own.contains(to);
-        }
-        Room target = manager.at(to);
-        // Someone already inside (should not happen) is always allowed to walk out.
-        return target != null && target.isLocked() && !target.contains(from);
-    }
-
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
+        // Looking around fires this too; only a change of position matters.
+        if (!event.hasChangedPosition()) {
+            return;
+        }
         Player player = event.getPlayer();
-        if (crosses(player, event.getFrom(), event.getTo())) {
+        if (manager.crosses(player, event.getFrom(), event.getTo())) {
             event.setCancelled(true);
             return;
         }
@@ -70,36 +55,11 @@ public final class PlayerListener implements Listener {
         if (manager.isMoving(player.getUniqueId())) {
             return;
         }
-        if (crosses(player, event.getFrom(), event.getTo())) {
+        if (manager.crosses(player, event.getFrom(), event.getTo())) {
             event.setCancelled(true);
             return;
         }
         manager.track(player, event.getTo());
-    }
-
-    /** Riders do not fire PlayerMoveEvent, so boats and horses are checked here. */
-    @EventHandler
-    public void onVehicle(VehicleMoveEvent event) {
-        checkRiders(event.getVehicle(), event.getFrom(), event.getTo());
-    }
-
-    @EventHandler
-    public void onMount(EntityMoveEvent event) {
-        if (!(event.getEntity() instanceof Vehicle) && !event.getEntity().getPassengers().isEmpty()) {
-            checkRiders(event.getEntity(), event.getFrom(), event.getTo());
-        }
-    }
-
-    private void checkRiders(Entity mount, Location from, Location to) {
-        for (Entity rider : List.copyOf(mount.getPassengers())) {
-            if (rider instanceof Player player) {
-                if (crosses(player, from, to)) {
-                    mount.removePassenger(player);
-                } else {
-                    manager.track(player, to);
-                }
-            }
-        }
     }
 
     private static Player attackerOf(Entity damager) {

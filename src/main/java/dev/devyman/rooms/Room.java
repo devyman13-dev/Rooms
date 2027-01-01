@@ -3,6 +3,7 @@ package dev.devyman.rooms;
 import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.scheduler.BukkitTask;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -25,6 +26,7 @@ public final class Room {
     public Preset preset;
 
     public State state = State.OPEN;
+    public BukkitTask countdown;
     /** Players waiting inside, in the order they walked in. */
     public final Set<UUID> waiting = new LinkedHashSet<>();
     /** Players who just finished a match and must walk out before they count again. */
@@ -51,13 +53,12 @@ public final class Room {
 
     public boolean contains(Location at) {
         return at.getWorld() != null && at.getWorld().getName().equals(world)
-                && at.getBlockX() >= minX && at.getBlockX() <= maxX
-                && at.getBlockY() >= minY && at.getBlockY() <= maxY
-                && at.getBlockZ() >= minZ && at.getBlockZ() <= maxZ;
+                && contains(at.getBlockX(), at.getBlockY(), at.getBlockZ());
     }
 
-    public boolean contains(Block block) {
-        return contains(block.getLocation());
+    /** Block coordinates, already known to be in this room's world. */
+    public boolean contains(int x, int y, int z) {
+        return x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ;
     }
 
     /** True when a player is completely past the outer layer of the selection. */

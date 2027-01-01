@@ -8,7 +8,7 @@ Lockable 1v1 and 2v2 PvP rooms for Paper 26.1 and newer.
 2. Unzip it and put the `.jar` in your server's `plugins` folder.
 3. Restart the server.
 
-To build it yourself you need Java 25 and Gradle 9.1+: `gradle build`.
+To build it yourself you need Java 25 and Gradle 9.9.4: `gradle build`.
 
 ## Set up a room
 
