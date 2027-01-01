@@ -4,8 +4,9 @@ countdown-seconds: 3
 # true: players keep their items and XP when they die in a match.
 keep-inventory-on-death: true
 
-# Block used to seal the openings.
-seal-block: GLASS
+# Blocks used to close the openings when a match starts.
+seal-block-1v1: RED_STAINED_GLASS
+seal-block-2v2: GLASS
 
 # Commands fighters may still use during a match (without the slash).
 allowed-commands:

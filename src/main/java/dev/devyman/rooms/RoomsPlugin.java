@@ -19,6 +19,8 @@ public final class RoomsPlugin extends JavaPlugin {
         events.registerEvents(new PlayerListener(this, manager), this);
         events.registerEvents(new BuildListener(manager), this);
 
+        getServer().getScheduler().runTaskTimer(this, manager::tick, 1L, 1L);
+
         RoomCommand command = new RoomCommand(manager, wand);
         var rooms = Objects.requireNonNull(getCommand("rooms"));
         rooms.setExecutor(command);

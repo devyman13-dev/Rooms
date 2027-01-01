@@ -12,7 +12,7 @@ To build it yourself you need Java 25 and Gradle 9.1+: `gradle build`.
 
 ## Set up a room
 
-1. Build your arena, leaving a doorway.
+1. Build your arena. For 1v1, leave one wall open. For 2v2, leave an entrance and add red concrete and blue concrete spots on the floor.
 2. `/rooms wand` gives you the **Room setter** gold axe.
 3. Left-click one corner and right-click the opposite corner. Include the walls and floor.
 4. `/rooms create arena1 1v1nobuild`
@@ -26,8 +26,10 @@ To build it yourself you need Java 25 and Gradle 9.1+: `gradle build`.
 
 ## How a match works
 
-- When enough players are fully inside, every opening in the sides and top of the selection fills with glass.
-- After a short countdown they can fight. In 2v2, the first two players in are one team.
+- 1v1: when two players are fully inside, every opening in the sides and top turns to red stained glass.
+- 2v2: the match starts once exactly two players stand on red concrete and two on blue. Then the openings turn to glass.
+- 2v2: with more than two on a colour, or more than four inside, everyone inside sees **too many people** and nothing starts.
+- After a short countdown they can fight.
 - Outsiders can't get in, hit, or splash fighters. Fighters can't teleport out or run most commands.
 - The match ends when one team has died or logged out. The glass is removed and placed blocks are cleared.
 

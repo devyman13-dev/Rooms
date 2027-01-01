@@ -2,6 +2,7 @@ package dev.devyman.rooms;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
@@ -9,6 +10,7 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.TileState;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.configuration.ConfigurationSection;
@@ -150,12 +152,17 @@ public final class RoomManager {
             if (!room.contains(to)) {
                 room.mustExit.remove(id);
             }
+            // 2v2 teams are picked by concrete colour, which tick() checks.
+            if (room.preset.teamSize > 1) {
+                continue;
+            }
             if (playing && room.isFullyInside(to) && !room.mustExit.contains(id)) {
                 if (room.waiting.add(id)) {
                     announceWaiting(room);
                 }
                 if (room.waiting.size() >= room.preset.players()) {
-                    start(room);
+                    List<UUID> players = new ArrayList<>(room.waiting);
+                    start(room, players.subList(0, 1), players.subList(1, 2));
                 }
             } else {
                 room.waiting.remove(id);
@@ -201,13 +208,59 @@ public final class RoomManager {
         }
     }
 
+    // ---- 2v2 team pads ----
+
+    /** Runs every tick: starts a 2v2 once exactly two stand on red and two on blue. */
+    public void tick() {
+        for (Room room : rooms.values()) {
+            if (room.isLocked() || room.preset.teamSize != 2) {
+                continue;
+            }
+            World world = Bukkit.getWorld(room.world);
+            if (world == null) {
+                continue;
+            }
+            List<Player> inside = new ArrayList<>();
+            List<UUID> red = new ArrayList<>();
+            List<UUID> blue = new ArrayList<>();
+            for (Player player : world.getPlayers()) {
+                UUID id = player.getUniqueId();
+                if (player.isDead() || player.getGameMode() != GameMode.SURVIVAL
+                        && player.getGameMode() != GameMode.ADVENTURE
+                        || !room.isFullyInside(player.getLocation()) || room.mustExit.contains(id)) {
+                    continue;
+                }
+                inside.add(player);
+                Material pad = padUnder(player);
+                if (pad == Material.RED_CONCRETE) {
+                    red.add(id);
+                } else if (pad == Material.BLUE_CONCRETE) {
+                    blue.add(id);
+                }
+            }
+            if (inside.size() > 4 || red.size() > 2 || blue.size() > 2) {
+                Component warning = Component.text("too many people", NamedTextColor.RED, TextDecoration.BOLD);
+                inside.forEach(player -> player.sendActionBar(warning));
+            } else if (red.size() == 2 && blue.size() == 2) {
+                start(room, red, blue);
+            }
+        }
+    }
+
+    /** The block a player is standing on, or just above mid-jump. */
+    private static Material padUnder(Player player) {
+        Block block = player.getLocation().subtract(0, 0.05, 0).getBlock();
+        if (block.isPassable()) {
+            block = block.getRelative(BlockFace.DOWN);
+        }
+        return block.getType();
+    }
+
     // ---- match flow ----
 
-    private void start(Room room) {
-        List<UUID> players = new ArrayList<>(room.waiting);
-        int size = room.preset.teamSize;
-        room.teamA.addAll(players.subList(0, size));
-        room.teamB.addAll(players.subList(size, size * 2));
+    private void start(Room room, List<UUID> first, List<UUID> second) {
+        room.teamA.addAll(first);
+        room.teamB.addAll(second);
         room.waiting.clear();
         room.state = Room.State.COUNTDOWN;
 
@@ -301,9 +354,12 @@ public final class RoomManager {
 
     /** Fill every opening in the four sides and the top of the selection. */
     private void seal(Room room, World world) {
-        Material material = Material.matchMaterial(plugin.getConfig().getString("seal-block", "GLASS"));
+        boolean duel = room.preset.teamSize == 1;
+        Material fallback = duel ? Material.RED_STAINED_GLASS : Material.GLASS;
+        Material material = Material.matchMaterial(plugin.getConfig()
+                .getString(duel ? "seal-block-1v1" : "seal-block-2v2", fallback.name()));
         if (material == null || !material.isBlock()) {
-            material = Material.GLASS;
+            material = fallback;
         }
         for (int x = room.minX; x <= room.maxX; x++) {
             for (int y = room.minY; y <= room.maxY; y++) {
