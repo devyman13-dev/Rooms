@@ -1,0 +1,16 @@
+name: Rooms
+version: '1.0.0'
+main: dev.devyman.rooms.RoomsPlugin
+api-version: '26.1'
+description: Lockable 1v1 and 2v2 PvP rooms
+
+commands:
+  rooms:
+    description: Create and manage PvP rooms
+    usage: /rooms <wand|create|delete|list|preset|stop>
+    aliases: [room]
+
+permissions:
+  rooms.admin:
+    description: Use the Room setter wand and manage rooms
+    default: op

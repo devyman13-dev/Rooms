@@ -1,0 +1,14 @@
+# Seconds after the glass closes before players can damage each other.
+countdown-seconds: 3
+
+# true: players keep their items and XP when they die in a match.
+keep-inventory-on-death: true
+
+# Block used to seal the openings.
+seal-block: GLASS
+
+# Commands fighters may still use during a match (without the slash).
+allowed-commands:
+  - msg
+  - tell
+  - r
